@@ -430,6 +430,8 @@ static rtx ix86_function_value (const_tree, const_tree, bool);
 static bool ix86_function_value_regno_p (const unsigned int);
 static unsigned int ix86_function_arg_boundary (machine_mode,
 						const_tree);
+static bool ix86_overaligned_stack_slot_required (void);
+static bool ix86_preserve_overaligned_stack_slot (tree);
 static rtx ix86_static_chain (const_tree, bool);
 static int ix86_function_regparm (const_tree, const_tree);
 static void ix86_compute_frame_layout (void);
@@ -1629,6 +1631,56 @@ ix86_must_pass_in_stack (const function_arg_info &arg)
      currently unsupported vector types on the stack by using TImode.  */
   return (!TARGET_64BIT && arg.mode == TImode
 	  && arg.type && TREE_CODE (arg.type) != VECTOR_TYPE);
+}
+
+/* Return true for fixed-size AVX and AVX512 payload types whose natural
+   alignment cannot be represented by a normal SEH stack frame.  */
+
+static bool
+ix86_overaligned_fixed_size_type_p (tree type)
+{
+  if (!type || !COMPLETE_TYPE_P (type)
+      || TREE_CODE (TYPE_SIZE_UNIT (type)) != INTEGER_CST
+      || TYPE_ALIGN (type) <= MAX_SUPPORTED_STACK_ALIGNMENT)
+    return false;
+
+  switch (TREE_CODE (type))
+    {
+    case VECTOR_TYPE:
+      return (tree_to_uhwi (TYPE_SIZE_UNIT (type)) == 32
+	      || tree_to_uhwi (TYPE_SIZE_UNIT (type)) == 64);
+
+    case ARRAY_TYPE:
+      return ix86_overaligned_fixed_size_type_p (TREE_TYPE (type));
+
+    case RECORD_TYPE:
+    case UNION_TYPE:
+    case QUAL_UNION_TYPE:
+      for (tree field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
+	if (TREE_CODE (field) == FIELD_DECL
+	    && ix86_overaligned_fixed_size_type_p (TREE_TYPE (field)))
+	  return true;
+      return false;
+
+    default:
+      return false;
+    }
+}
+
+/* Implement TARGET_OVERALIGNED_STACK_SLOT_REQUIRED.  */
+
+static bool
+ix86_overaligned_stack_slot_required (void)
+{
+  return TARGET_SEH;
+}
+
+/* Implement TARGET_PRESERVE_OVERALIGNED_STACK_SLOT.  */
+
+static bool
+ix86_preserve_overaligned_stack_slot (tree type)
+{
+  return ix86_overaligned_fixed_size_type_p (type);
 }
 
 /* It returns the size, in bytes, of the area reserved for arguments passed
@@ -18777,15 +18829,6 @@ ix86_local_alignment (tree exp, machine_mode mode,
      and DF.  */
   if (!type)
     {
-      /* Anonymous stack slots are allocated by assign_stack_local_1, which
-	 caps their actual alignment at MAX_SUPPORTED_STACK_ALIGNMENT.  Keep
-	 the MEM alignment metadata consistent with that allocation on SEH
-	 targets, where stack realignment beyond the ABI boundary is disabled.  */
-      if (TARGET_SEH
-	  && mode != VOIDmode
-	  && align > MAX_SUPPORTED_STACK_ALIGNMENT)
-	align = MAX_SUPPORTED_STACK_ALIGNMENT;
-
       if (mode == XFmode && align < GET_MODE_ALIGNMENT (DFmode))
 	align = GET_MODE_ALIGNMENT (DFmode);
       return align;
@@ -28479,6 +28522,10 @@ static const scoped_attribute_specs *const ix86_attribute_table[] =
 #define TARGET_SETUP_INCOMING_VARARGS ix86_setup_incoming_varargs
 #undef TARGET_MUST_PASS_IN_STACK
 #define TARGET_MUST_PASS_IN_STACK ix86_must_pass_in_stack
+#undef TARGET_OVERALIGNED_STACK_SLOT_REQUIRED
+#define TARGET_OVERALIGNED_STACK_SLOT_REQUIRED ix86_overaligned_stack_slot_required
+#undef TARGET_PRESERVE_OVERALIGNED_STACK_SLOT
+#define TARGET_PRESERVE_OVERALIGNED_STACK_SLOT ix86_preserve_overaligned_stack_slot
 #undef TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS
 #define TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS ix86_allocate_stack_slots_for_args
 #undef TARGET_FUNCTION_ARG_ADVANCE

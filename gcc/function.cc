@@ -550,6 +550,32 @@ assign_stack_local (machine_mode mode, poly_int64 size, int align)
 {
   return assign_stack_local_1 (mode, size, align, ASLK_RECORD_PAD);
 }
+
+/* Like assign_stack_local, but preserve requested over-alignment by
+   overallocating a BLKmode slot and aligning an address within it.  */
+
+static rtx
+assign_stack_local_aligned (machine_mode mode, poly_int64 size,
+			    unsigned int align)
+{
+  if (align > MAX_SUPPORTED_STACK_ALIGNMENT)
+    {
+      gcc_assert (size.is_constant ());
+
+      rtx allocsize = gen_int_mode (size, Pmode);
+      get_dynamic_stack_size (&allocsize, 0, align, NULL);
+      gcc_assert (CONST_INT_P (allocsize));
+
+      rtx slot = assign_stack_local (BLKmode, UINTVAL (allocsize),
+				     MAX_SUPPORTED_STACK_ALIGNMENT);
+      rtx addr = align_dynamic_address (XEXP (slot, 0), align);
+      mark_reg_pointer (addr, align);
+      slot = gen_rtx_MEM (mode, addr);
+      MEM_NOTRAP_P (slot) = 1;
+      return slot;
+    }
+  return assign_stack_local (mode, size, align);
+}
 
 /* In order to evaluate some expressions, such as function calls returning
    structures in memory, we need to temporarily allocate stack locations.
@@ -593,6 +619,18 @@ public:
      info is for combine_temp_slots.  */
   poly_int64 full_size;
 };
+
+/* Return true when SLOT uses an overallocated backing region and a derived
+   aligned address.  Such a slot must not participate in ordinary fixed-slot
+   reuse or coalescing.  */
+
+static bool
+temp_slot_preserves_overalignment_p (const temp_slot *slot)
+{
+  return (targetm.calls.overaligned_stack_slot_required ()
+	  && slot->align > MAX_SUPPORTED_STACK_ALIGNMENT
+	  && targetm.calls.preserve_overaligned_stack_slot (slot->type));
+}
 
 /* Entry for the below hash table.  */
 struct GTY((for_user)) temp_slot_address_entry {
@@ -814,6 +852,11 @@ assign_stack_temp_for_type (machine_mode mode, poly_int64 size, tree type)
     {
       for (p = avail_temp_slots; p; p = p->next)
 	{
+	  /* A preserved over-aligned slot uses a derived interior address.
+	     Do not recycle it through the ordinary fixed-slot path.  */
+	  if (temp_slot_preserves_overalignment_p (p))
+	    continue;
+
 	  if (p->align >= align
 	      && known_ge (p->size, size)
 	      && GET_MODE (p->slot) == mode
@@ -876,21 +919,36 @@ assign_stack_temp_for_type (machine_mode mode, poly_int64 size, tree type)
 
       p = ggc_alloc<temp_slot> ();
 
-      /* We are passing an explicit alignment request to assign_stack_local.
-	 One side effect of that is assign_stack_local will not round SIZE
-	 to ensure the frame offset remains suitably aligned.
+      /* We are passing an explicit alignment request.  One side effect is
+	 that the allocator will not round SIZE to ensure the frame offset
+	 remains suitably aligned.
 
 	 So for requests which depended on the rounding of SIZE, we go ahead
-	 and round it now.  We also make sure ALIGNMENT is at least
-	 BIGGEST_ALIGNMENT.  */
-      gcc_assert (mode != BLKmode || align == BIGGEST_ALIGNMENT);
-      p->slot = assign_stack_local_1 (mode,
-				      (mode == BLKmode
-				       ? aligned_upper_bound (size,
-							      (int) align
-							      / BITS_PER_UNIT)
-				       : size),
-				      align, 0);
+	 and round it now.  */
+      bool preserve_alignment
+	= (align > MAX_SUPPORTED_STACK_ALIGNMENT
+	   && targetm.calls.overaligned_stack_slot_required ()
+	   && targetm.calls.preserve_overaligned_stack_slot (type));
+
+      gcc_assert (preserve_alignment || mode != BLKmode
+		  || align == BIGGEST_ALIGNMENT);
+
+      poly_int64 rounded_size
+	= (mode == BLKmode
+	   ? aligned_upper_bound (size, (int) align / BITS_PER_UNIT)
+	   : size);
+
+      if (preserve_alignment)
+	p->slot = assign_stack_local_aligned (mode, rounded_size, align);
+      else
+	p->slot = assign_stack_local_1 (mode, rounded_size, align, 0);
+
+      /* assign_stack_local_1 caps the real allocation.  Do not leave a
+	 stronger MEM alignment claim behind for an ordinary fixed slot.  */
+      if (!preserve_alignment
+	  && align > MAX_SUPPORTED_STACK_ALIGNMENT
+	  && targetm.calls.overaligned_stack_slot_required ())
+	align = MAX_SUPPORTED_STACK_ALIGNMENT;
 
       p->align = align;
 
@@ -1061,7 +1119,8 @@ combine_temp_slots (void)
 
       next = p->next;
 
-      if (GET_MODE (p->slot) != BLKmode)
+      if (GET_MODE (p->slot) != BLKmode
+	  || temp_slot_preserves_overalignment_p (p))
 	continue;
 
       for (q = p->next; q; q = next_q)
@@ -1070,7 +1129,8 @@ combine_temp_slots (void)
 
 	  next_q = q->next;
 
-	  if (GET_MODE (q->slot) != BLKmode)
+	  if (GET_MODE (q->slot) != BLKmode
+	      || temp_slot_preserves_overalignment_p (q))
 	    continue;
 
 	  if (known_eq (p->base_offset + p->full_size, q->base_offset))
@@ -3366,10 +3426,17 @@ assign_parm_setup_reg (struct assign_parm_data_all *all, tree parm,
 	  int align = STACK_SLOT_ALIGNMENT (TREE_TYPE (parm),
 					    TYPE_MODE (TREE_TYPE (parm)),
 					    TYPE_ALIGN (TREE_TYPE (parm)));
-	  parmreg
-	    = assign_stack_local (TYPE_MODE (TREE_TYPE (parm)),
-				  GET_MODE_SIZE (TYPE_MODE (TREE_TYPE (parm))),
-				  align);
+	  if (align > (int) MAX_SUPPORTED_STACK_ALIGNMENT
+	      && targetm.calls.overaligned_stack_slot_required ()
+	      && targetm.calls.preserve_overaligned_stack_slot
+		   (TREE_TYPE (parm)))
+	    parmreg = assign_stack_local_aligned
+	      (TYPE_MODE (TREE_TYPE (parm)),
+	       GET_MODE_SIZE (TYPE_MODE (TREE_TYPE (parm))), align);
+	  else
+	    parmreg = assign_stack_local
+	      (TYPE_MODE (TREE_TYPE (parm)),
+	       GET_MODE_SIZE (TYPE_MODE (TREE_TYPE (parm))), align);
 	  set_mem_attributes (parmreg, parm, 1);
 	}
 
