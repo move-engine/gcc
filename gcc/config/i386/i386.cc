@@ -18777,6 +18777,15 @@ ix86_local_alignment (tree exp, machine_mode mode,
      and DF.  */
   if (!type)
     {
+      /* Anonymous stack slots are allocated by assign_stack_local_1, which
+	 caps their actual alignment at MAX_SUPPORTED_STACK_ALIGNMENT.  Keep
+	 the MEM alignment metadata consistent with that allocation on SEH
+	 targets, where stack realignment beyond the ABI boundary is disabled.  */
+      if (TARGET_SEH
+	  && mode != VOIDmode
+	  && align > MAX_SUPPORTED_STACK_ALIGNMENT)
+	align = MAX_SUPPORTED_STACK_ALIGNMENT;
+
       if (mode == XFmode && align < GET_MODE_ALIGNMENT (DFmode))
 	align = GET_MODE_ALIGNMENT (DFmode);
       return align;
