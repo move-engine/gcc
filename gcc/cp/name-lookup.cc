@@ -4666,8 +4666,9 @@ set_module_binding (tree ns, tree name, unsigned mod, bool global_p,
     {
       bind = stat_hack (bind, type);
       STAT_VISIBLE (bind) = visible;
-      if ((partition_p && TREE_PUBLIC (ns))
-	  || (type && DECL_MODULE_EXPORT_P (type)))
+      if (type
+	  && ((partition_p && TREE_PUBLIC (ns))
+	      || DECL_MODULE_EXPORT_P (type)))
 	STAT_TYPE_VISIBLE_P (bind) = true;
     }
 
