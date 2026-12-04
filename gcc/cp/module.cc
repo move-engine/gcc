@@ -7217,6 +7217,11 @@ trees_in::core_vals (tree t)
 	    }
 	  break;
 	}
+      /* A function-local static is read as part of its function body.
+	 Its COMDAT flag is streamed, but its symbol table node is not.  */
+      if (SUPPORTS_ONE_ONLY && DECL_COMDAT (t) && TREE_STATIC (t)
+	  && DECL_FUNCTION_SCOPE_P (t) && !DECL_EXTERNAL (t))
+	varpool_node::get_create (t)->set_comdat_group (t);
       /* FALLTHROUGH  */
 
     case RESULT_DECL:
