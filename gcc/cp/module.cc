@@ -7882,6 +7882,14 @@ trees_in::tree_node_vals (tree t)
   if (ok)
     ok = lang_vals (t);
 
+  /* The COMDAT flag is streamed, but the symbol table node is not.
+     In particular, local statics and their initialization guards can
+     already be definitions when imported.  Rebuild their group just as
+     comdat_linkage does when parsing the definition.  */
+  if (ok && flag_weak && SUPPORTS_ONE_ONLY && VAR_P (t) && TREE_STATIC (t)
+      && TREE_PUBLIC (t) && DECL_COMDAT (t) && !DECL_EXTERNAL (t))
+    varpool_node::get_create (t)->set_comdat_group (cxx_comdat_group (t));
+
   return ok;
 }
 
