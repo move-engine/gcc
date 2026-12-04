@@ -7217,11 +7217,6 @@ trees_in::core_vals (tree t)
 	    }
 	  break;
 	}
-      /* A function-local static is read as part of its function body.
-	 Its COMDAT flag is streamed, but its symbol table node is not.  */
-      if (SUPPORTS_ONE_ONLY && DECL_COMDAT (t) && TREE_STATIC (t)
-	  && DECL_FUNCTION_SCOPE_P (t) && !DECL_EXTERNAL (t))
-	varpool_node::get_create (t)->set_comdat_group (t);
       /* FALLTHROUGH  */
 
     case RESULT_DECL:
@@ -7886,6 +7881,14 @@ trees_in::tree_node_vals (tree t)
   bool ok = core_vals (t);
   if (ok)
     ok = lang_vals (t);
+
+  /* The COMDAT flag is streamed, but the symbol table node is not.
+     In particular, local statics and their initialization guards can
+     already be definitions when imported.  Rebuild their group just as
+     comdat_linkage does when parsing the definition.  */
+  if (ok && flag_weak && SUPPORTS_ONE_ONLY && VAR_P (t) && TREE_STATIC (t)
+      && TREE_PUBLIC (t) && DECL_COMDAT (t) && !DECL_EXTERNAL (t))
+    varpool_node::get_create (t)->set_comdat_group (cxx_comdat_group (t));
 
   return ok;
 }
