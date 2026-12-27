@@ -6,8 +6,8 @@
 export module M;
 // { dg-module-cmi M }
 
-export __attribute__((always_inline)) inline const int *address ()
+export __attribute__((always_inline)) inline const int *address (int (*init) ())
 {
-  static const int value = 42;
+  static const int value = init ();
   return &value;
 }

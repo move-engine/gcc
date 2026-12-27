@@ -2,7 +2,7 @@
 
 import M;
 
-const int *first ()
+const int *first (int (*init) ())
 {
-  return address ();
+  return address (init);
 }
