@@ -7901,6 +7901,14 @@ trees_in::tree_node_vals (tree t)
   if (ok)
     ok = lang_vals (t);
 
+  /* The COMDAT flag is streamed, but the symbol table node is not.
+     In particular, local statics and their initialization guards can
+     already be definitions when imported.  Rebuild their group just as
+     comdat_linkage does when parsing the definition.  */
+  if (ok && flag_weak && SUPPORTS_ONE_ONLY && VAR_P (t) && TREE_STATIC (t)
+      && TREE_PUBLIC (t) && DECL_COMDAT (t) && !DECL_EXTERNAL (t))
+    varpool_node::get_create (t)->set_comdat_group (cxx_comdat_group (t));
+
   return ok;
 }
 
@@ -9106,8 +9114,34 @@ trees_in::decl_value ()
 	  tree &dattr = TYPE_ATTRIBUTES (type);
 	  tree &eattr = TYPE_ATTRIBUTES (etype);
 	  check_abi_tags (existing, decl, eattr, dattr);
+
+	  /* Annotations are unique per occurrence, but instantiating the
+	     same class in another TU doesn't introduce new occurrences.
+	     Keep the first set, including any repetitions in the source.  */
+	  tree attrs = dattr;
+	  if (attrs && eattr && CLASS_TYPE_P (type)
+	      && CLASSTYPE_TEMPLATE_INSTANTIATION (type)
+	      && lookup_attribute ("internal ", "annotation ", eattr))
+	    {
+	      /* Don't splice a potentially shared attribute list.  */
+	      while (attrs && annotation_p (attrs))
+		attrs = TREE_CHAIN (attrs);
+	      if (lookup_attribute ("internal ", "annotation ", attrs))
+		attrs = remove_attribute ("internal ", "annotation ",
+					  copy_list (attrs));
+	    }
+
 	  // TODO: handle other conflicting type attributes
-	  eattr = merge_attributes (eattr, dattr);
+	  tree merged = merge_attributes (eattr, attrs);
+	  if (merged != eattr)
+	    {
+	      eattr = merged;
+	      /* A qualified variant may predate the definition that
+		 supplies the attributes.  Keep it findable by
+		 get_qualified_type rather than creating a second
+		 canonical type for the same qualifiers.  */
+	      fixup_attribute_variants (etype);
+	    }
 
 	  /* When merging a partial specialisation, the existing decl may have
 	     had its TYPE_CANONICAL adjusted.  If so we should use structural
@@ -12789,6 +12823,10 @@ trees_in::is_matching_decl (tree existing, tree decl, bool is_typedef)
       else
 	{
 	  gcc_checking_assert (mismatch_msg);
+	  /* Print the instantiated declarations.  Producing template
+	     bindings can require member lookup and recursively load
+	     pendings while we're still reading this cluster.  */
+	  auto ov = make_temp_override (flag_pretty_templates, 0);
 	  auto_diagnostic_group d;
 	  error_at (DECL_SOURCE_LOCATION (decl), mismatch_msg, decl);
 	  inform (DECL_SOURCE_LOCATION (existing),
