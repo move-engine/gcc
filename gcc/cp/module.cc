@@ -8328,6 +8328,7 @@ trees_in::install_entity (tree decl, bool has_defn)
     {
       unsigned key_uid = DECL_UID (decl);
       unsigned *slot = entity_map->get (key_uid);
+      bool fallback = false;
 
       /* The entity must be in the entity map already.  However, DECL may
 	 be the DECL_TEMPLATE_RESULT of an existing partial specialisation
@@ -8341,44 +8342,49 @@ trees_in::install_entity (tree decl, bool has_defn)
 			       && CLASSTYPE_TEMPLATE_SPECIALIZATION (type));
 	  key_uid = DECL_UID (CLASSTYPE_TI_TEMPLATE (type));
 	  slot = entity_map->get (key_uid);
+	  fallback = true;
 	}
       gcc_checking_assert (slot);
 
-      if (state->is_partition ())
+      /* Redirecting through a partial-specialization fallback would make
+	 entity_map[TEMPLATE_DECL] point at a TYPE_DECL, violating the
+	 entity_ary invariant used when writing tt_entity and tt_template.  */
+      if (!fallback && *slot < ~(~0u >> 1))
 	{
-	  /* The decl is already in the entity map, but we see it again now
-	     from a partition: we want to overwrite if the original decl
-	     wasn't also from a (possibly different) partition.  Otherwise,
-	     for things like template instantiations, make_dependency might
-	     not realise that this is also provided from a partition and
-	     should be considered part of this module (and thus always
-	     emitted into the primary interface's CMI).  */
 	  module_state *imp = import_entity_module (*slot);
-	  if (!imp->is_partition ())
+	  bool existing_defn = entity_defn_set->contains (key_uid);
+	  bool class_entity = (TREE_CODE (not_tmpl) == TYPE_DECL
+			       && CLASS_TYPE_P (TREE_TYPE (not_tmpl)));
+	  bool attached_owner = (class_entity && DECL_MODULE_ATTACH_P (not_tmpl)
+				 && get_originating_module_decl (decl) == decl);
+
+	  if (!attached_owner)
 	    {
-	      *slot = ident;
-	      if (has_defn)
-		entity_defn_set->add (key_uid);
-	      else
-		entity_defn_set->remove (key_uid);
-	    }
-	}
-      else if (has_defn
-	       && TREE_CODE (not_tmpl) == TYPE_DECL
-	       && CLASS_TYPE_P (TREE_TYPE (not_tmpl)))
-	{
-	  /* For a class entity, prefer the definition-bearing provider over
-	     the declaration-only one, so that references emitted for this
-	     entity resolve to a complete type on the reader.  Preserve
-	     partition precedence: do not displace a partition provider with
-	     a non-partition one.  Do not displace the writer's own entity
-	     (export sentinel).  When both providers carry definitions,
-	     retain the existing mapping (first-insert wins).  */
-	  module_state *imp = import_entity_module (*slot);
-	  if ((*slot <= ~(~0u >> 1)) && !imp->is_partition ())
-	    {
-	      if (!entity_defn_set->contains (key_uid))
+	      if (state->is_partition ())
 		{
+		  /* An incoming partition retains precedence over a
+		     non-partition provider, but must not downgrade a
+		     definition-bearing provider.  A definition-bearing
+		     partition can also replace a declaration-only partition.  */
+		  if ((!imp->is_partition ()
+		       && (has_defn || !existing_defn))
+		      || (imp->is_partition ()
+			  && has_defn && !existing_defn))
+		    {
+		      *slot = ident;
+		      if (has_defn)
+			entity_defn_set->add (key_uid);
+		      else
+			entity_defn_set->remove (key_uid);
+		    }
+		}
+	      else if (has_defn && class_entity && !existing_defn
+		       && (this_module ()->is_partition ()
+			   || !imp->is_partition ()))
+		{
+		  /* Prefer a definition-bearing provider for a class entity.
+		     A primary interface retains partition precedence; another
+		     partition also prefers the definition.  */
 		  *slot = ident;
 		  entity_defn_set->add (key_uid);
 		}
