@@ -3076,7 +3076,7 @@ public:
   tree tree_node (bool is_use = false);
 
 private:
-  bool install_entity (tree decl);
+  bool install_entity (tree decl, bool has_defn = false);
   tree tpl_parms (unsigned &tpl_levels);
   bool tpl_parms_fini (tree decl, unsigned tpl_levels);
   bool tpl_header (tree decl, unsigned *tpl_levels);
@@ -4209,6 +4209,16 @@ typedef hash_map<unsigned/*UID*/, unsigned/*index*/,
 		 simple_hashmap_traits<int_hash<unsigned,0>, unsigned>
 		 > entity_map_t;
 static entity_map_t *entity_map;
+
+/* Map of imported entities to their definition status.  We map DECL_UID
+   to whether that entity was declared with a definition by the provider
+   that currently holds the entity_map slot.  This allows us to prefer
+   definition-bearing providers over declaration-only ones while preserving
+   the existing mapping when both providers carry definitions.  */
+typedef hash_map<unsigned/*UID*/, bool,
+		 simple_hashmap_traits<int_hash<unsigned,0>, bool>
+		 > entity_defn_map_t;
+static entity_defn_map_t *entity_defn_map;
 /* Doesn't need GTYing, because any tree referenced here is also
    findable by, symbol table, specialization table, return type of
    reachable function.  */
@@ -8277,7 +8287,7 @@ trees_out::install_entity (tree decl, depset *dep)
 }
 
 bool
-trees_in::install_entity (tree decl)
+trees_in::install_entity (tree decl, bool has_defn)
 {
   unsigned entity_index = u ();
   if (!entity_index)
@@ -8312,10 +8322,13 @@ trees_in::install_entity (tree decl)
       unsigned &slot = entity_map->get_or_insert (DECL_UID (decl), &existed);
       gcc_checking_assert (!existed);
       slot = ident;
+      /* Record this provider's definition status.  */
+      entity_defn_map->get_or_insert (DECL_UID (decl)) = has_defn;
     }
   else
     {
-      unsigned *slot = entity_map->get (DECL_UID (decl));
+      unsigned key_uid = DECL_UID (decl);
+      unsigned *slot = entity_map->get (key_uid);
 
       /* The entity must be in the entity map already.  However, DECL may
 	 be the DECL_TEMPLATE_RESULT of an existing partial specialisation
@@ -8327,7 +8340,8 @@ trees_in::install_entity (tree decl)
 	  gcc_checking_assert (TREE_CODE (decl) == TYPE_DECL
 			       && CLASS_TYPE_P (type)
 			       && CLASSTYPE_TEMPLATE_SPECIALIZATION (type));
-	  slot = entity_map->get (DECL_UID (CLASSTYPE_TI_TEMPLATE (type)));
+	  key_uid = DECL_UID (CLASSTYPE_TI_TEMPLATE (type));
+	  slot = entity_map->get (key_uid);
 	}
       gcc_checking_assert (slot);
 
@@ -8342,7 +8356,31 @@ trees_in::install_entity (tree decl)
 	     emitted into the primary interface's CMI).  */
 	  module_state *imp = import_entity_module (*slot);
 	  if (!imp->is_partition ())
-	    *slot = ident;
+	    {
+	      *slot = ident;
+	      entity_defn_map->get_or_insert (key_uid) = has_defn;
+	    }
+	}
+      else if (has_defn)
+	{
+	  /* The decl is already in the entity map, but we see it again now
+	     with a definition.  Prefer the definition-bearing provider over
+	     the declaration-only one, so that references emitted for this
+	     entity resolve to a complete type on the reader.  Preserve
+	     partition precedence: do not displace a partition provider with
+	     a non-partition one.  Do not displace the writer's own entity
+	     (export sentinel).  When both providers carry definitions,
+	     retain the existing mapping (first-insert wins).  */
+	  module_state *imp = import_entity_module (*slot);
+	  if ((*slot <= ~(~0u >> 1)) && !imp->is_partition ())
+	    {
+	      bool *existing_defn = entity_defn_map->get (key_uid);
+	      if (!existing_defn || !*existing_defn)
+		{
+		  *slot = ident;
+		  entity_defn_map->get_or_insert (key_uid) = true;
+		}
+	    }
 	}
     }
 
@@ -8903,7 +8941,7 @@ trees_in::decl_value ()
   dump (dumper::TREE) && dump ("Read:%d %C:%N", tag, TREE_CODE (decl), decl);
 
   existing = back_refs[~tag];
-  bool installed = install_entity (existing);
+  bool installed = install_entity (existing, has_defn);
   bool is_new = existing == decl;
 
   if (DECL_LANG_SPECIFIC (inner)
@@ -23823,6 +23861,7 @@ init_modules (cpp_reader *reader)
     {
       pending_table = new pending_map_t (EXPERIMENT (1, 400));
       entity_map = new entity_map_t (EXPERIMENT (1, 400));
+      entity_defn_map = new entity_defn_map_t (EXPERIMENT (1, 400));
       vec_safe_reserve (entity_ary, EXPERIMENT (1, 400));
       imported_temploid_friends
 	= decl_tree_cache_map::create_ggc (EXPERIMENT (1, 400));
@@ -24095,6 +24134,11 @@ fini_modules (cpp_reader *reader, void *cookie, bool has_inits)
   /* Or entity array.  We still need the entity map to find import numbers.  */
   vec_free (entity_ary);
   entity_ary = NULL;
+
+  /* Or the definition-status map.  Its only consumers are inside
+     trees_in::install_entity, so it is dead once imports finish.  */
+  delete entity_defn_map;
+  entity_defn_map = NULL;
 
   /* Or remember any pending entities.  */
   delete pending_table;
