@@ -4205,8 +4205,8 @@ static entity_map_t *entity_map;
    Declaration-only providers need no separate entry.  This allows us to
    prefer definition-bearing providers over declaration-only ones while
    preserving the existing mapping when both providers carry definitions.  */
-typedef hash_set<unsigned, false, int_hash<unsigned, 0, ~0u>>
-		  entity_defn_set_t;
+typedef hash_set<unsigned, false, int_hash<unsigned, 0, UINT_MAX> >
+  entity_defn_set_t;
 static entity_defn_set_t *entity_defn_set;
 /* Doesn't need GTYing, because any tree referenced here is also
    findable by, symbol table, specialization table, return type of
