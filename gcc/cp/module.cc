@@ -3067,7 +3067,7 @@ public:
   tree tree_node (bool is_use = false);
 
 private:
-  bool install_entity (tree decl);
+  bool install_entity (tree decl, bool has_defn = false);
   tree tpl_parms (unsigned &tpl_levels);
   bool tpl_parms_fini (tree decl, unsigned tpl_levels);
   bool tpl_header (tree decl, unsigned *tpl_levels);
@@ -4200,6 +4200,14 @@ typedef hash_map<unsigned/*UID*/, unsigned/*index*/,
 		 simple_hashmap_traits<int_hash<unsigned,0>, unsigned>
 		 > entity_map_t;
 static entity_map_t *entity_map;
+
+/* Set of imported entities whose current provider has a definition.
+   Declaration-only providers need no separate entry.  This allows us to
+   prefer definition-bearing providers over declaration-only ones while
+   preserving the existing mapping when both providers carry definitions.  */
+typedef hash_set<unsigned, false, int_hash<unsigned, 0, UINT_MAX> >
+  entity_defn_set_t;
+static entity_defn_set_t *entity_defn_set;
 /* Doesn't need GTYing, because any tree referenced here is also
    findable by, symbol table, specialization table, return type of
    reachable function.  */
@@ -8266,7 +8274,7 @@ trees_out::install_entity (tree decl, depset *dep)
 }
 
 bool
-trees_in::install_entity (tree decl)
+trees_in::install_entity (tree decl, bool has_defn)
 {
   unsigned entity_index = u ();
   if (!entity_index)
@@ -8301,10 +8309,15 @@ trees_in::install_entity (tree decl)
       unsigned &slot = entity_map->get_or_insert (DECL_UID (decl), &existed);
       gcc_checking_assert (!existed);
       slot = ident;
+      /* Track only providers that carry a definition.  */
+      if (has_defn)
+	entity_defn_set->add (DECL_UID (decl));
     }
   else
     {
-      unsigned *slot = entity_map->get (DECL_UID (decl));
+      unsigned key_uid = DECL_UID (decl);
+      unsigned *slot = entity_map->get (key_uid);
+      bool fallback = false;
 
       /* The entity must be in the entity map already.  However, DECL may
 	 be the DECL_TEMPLATE_RESULT of an existing partial specialisation
@@ -8316,22 +8329,65 @@ trees_in::install_entity (tree decl)
 	  gcc_checking_assert (TREE_CODE (decl) == TYPE_DECL
 			       && CLASS_TYPE_P (type)
 			       && CLASSTYPE_TEMPLATE_SPECIALIZATION (type));
-	  slot = entity_map->get (DECL_UID (CLASSTYPE_TI_TEMPLATE (type)));
+	  key_uid = DECL_UID (CLASSTYPE_TI_TEMPLATE (type));
+	  slot = entity_map->get (key_uid);
+	  fallback = true;
 	}
       gcc_checking_assert (slot);
 
-      if (state->is_partition ())
+      /* Redirecting through a partial-specialization fallback would make
+	 entity_map[TEMPLATE_DECL] point at a TYPE_DECL, violating the
+	 entity_ary invariant used when writing tt_entity and tt_template.  */
+      if (!fallback && *slot < ~(~0u >> 1))
 	{
-	  /* The decl is already in the entity map, but we see it again now
-	     from a partition: we want to overwrite if the original decl
-	     wasn't also from a (possibly different) partition.  Otherwise,
-	     for things like template instantiations, make_dependency might
-	     not realise that this is also provided from a partition and
-	     should be considered part of this module (and thus always
-	     emitted into the primary interface's CMI).  */
 	  module_state *imp = import_entity_module (*slot);
-	  if (!imp->is_partition ())
-	    *slot = ident;
+	  bool existing_defn = entity_defn_set->contains (key_uid);
+	  bool class_entity = (TREE_CODE (not_tmpl) == TYPE_DECL
+			       && CLASS_TYPE_P (TREE_TYPE (not_tmpl)));
+	  bool current_partition = this_module ()->is_partition ();
+	  bool attached_owner = false;
+	  if (class_entity && DECL_MODULE_ATTACH_P (not_tmpl))
+	    attached_owner = get_originating_module_decl (decl) == decl;
+
+	  if (!attached_owner)
+	    {
+	      if (state->is_partition ())
+		{
+		  if (!imp->is_partition ())
+		    {
+		      /* Preserve the original partition precedence for non-class
+			 entities and primary interfaces.  Another partition must
+			 not downgrade a class definition.  */
+		      if (!class_entity || !current_partition
+			  || has_defn || !existing_defn)
+			{
+			  *slot = ident;
+			  if (has_defn)
+			    entity_defn_set->add (key_uid);
+			  else
+			    entity_defn_set->remove (key_uid);
+			}
+		    }
+		  else if (current_partition && class_entity
+			   && has_defn && !existing_defn)
+		    {
+		      /* In another partition, prefer a definition-bearing class
+			 provider, including nested classes.  Primary interfaces
+			 retain their original partition origins.  */
+		      *slot = ident;
+		      entity_defn_set->add (key_uid);
+		    }
+		}
+	      else if (has_defn && class_entity && !existing_defn
+		       && (!imp->is_partition () || current_partition))
+		{
+		  /* Prefer a definition-bearing class provider.  A primary
+		     interface retains partition precedence; another partition
+		     also prefers the definition.  */
+		  *slot = ident;
+		  entity_defn_set->add (key_uid);
+		}
+	    }
 	}
     }
 
@@ -8892,7 +8948,7 @@ trees_in::decl_value ()
   dump (dumper::TREE) && dump ("Read:%d %C:%N", tag, TREE_CODE (decl), decl);
 
   existing = back_refs[~tag];
-  bool installed = install_entity (existing);
+  bool installed = install_entity (existing, has_defn);
   bool is_new = existing == decl;
 
   if (DECL_LANG_SPECIFIC (inner)
@@ -23841,6 +23897,7 @@ init_modules (cpp_reader *reader)
     {
       pending_table = new pending_map_t (EXPERIMENT (1, 400));
       entity_map = new entity_map_t (EXPERIMENT (1, 400));
+      entity_defn_set = new entity_defn_set_t (EXPERIMENT (1, 400));
       vec_safe_reserve (entity_ary, EXPERIMENT (1, 400));
       imported_temploid_friends
 	= decl_tree_cache_map::create_ggc (EXPERIMENT (1, 400));
@@ -24113,6 +24170,11 @@ fini_modules (cpp_reader *reader, void *cookie, bool has_inits)
   /* Or entity array.  We still need the entity map to find import numbers.  */
   vec_free (entity_ary);
   entity_ary = NULL;
+
+  /* Or the definition-status set.  Its only consumers are inside
+     trees_in::install_entity, so it is dead once imports finish.  */
+  delete entity_defn_set;
+  entity_defn_set = NULL;
 
   /* Or remember any pending entities.  */
   delete pending_table;
