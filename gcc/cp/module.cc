@@ -4210,15 +4210,13 @@ typedef hash_map<unsigned/*UID*/, unsigned/*index*/,
 		 > entity_map_t;
 static entity_map_t *entity_map;
 
-/* Map of imported entities to their definition status.  We map DECL_UID
-   to whether that entity was declared with a definition by the provider
-   that currently holds the entity_map slot.  This allows us to prefer
-   definition-bearing providers over declaration-only ones while preserving
-   the existing mapping when both providers carry definitions.  */
-typedef hash_map<unsigned/*UID*/, bool,
-		 simple_hashmap_traits<int_hash<unsigned,0>, bool>
-		 > entity_defn_map_t;
-static entity_defn_map_t *entity_defn_map;
+/* Set of imported entities whose current provider has a definition.
+   Declaration-only providers need no separate entry.  This allows us to
+   prefer definition-bearing providers over declaration-only ones while
+   preserving the existing mapping when both providers carry definitions.  */
+typedef hash_set<unsigned, false, int_hash<unsigned, 0, ~0u>>
+		  entity_defn_set_t;
+static entity_defn_set_t *entity_defn_set;
 /* Doesn't need GTYing, because any tree referenced here is also
    findable by, symbol table, specialization table, return type of
    reachable function.  */
@@ -8322,8 +8320,9 @@ trees_in::install_entity (tree decl, bool has_defn)
       unsigned &slot = entity_map->get_or_insert (DECL_UID (decl), &existed);
       gcc_checking_assert (!existed);
       slot = ident;
-      /* Record this provider's definition status.  */
-      entity_defn_map->get_or_insert (DECL_UID (decl)) = has_defn;
+      /* Track only providers that carry a definition.  */
+      if (has_defn)
+	entity_defn_set->add (DECL_UID (decl));
     }
   else
     {
@@ -8358,13 +8357,17 @@ trees_in::install_entity (tree decl, bool has_defn)
 	  if (!imp->is_partition ())
 	    {
 	      *slot = ident;
-	      entity_defn_map->get_or_insert (key_uid) = has_defn;
+	      if (has_defn)
+		entity_defn_set->add (key_uid);
+	      else
+		entity_defn_set->remove (key_uid);
 	    }
 	}
-      else if (has_defn)
+      else if (has_defn
+	       && TREE_CODE (not_tmpl) == TYPE_DECL
+	       && CLASS_TYPE_P (TREE_TYPE (not_tmpl)))
 	{
-	  /* The decl is already in the entity map, but we see it again now
-	     with a definition.  Prefer the definition-bearing provider over
+	  /* For a class entity, prefer the definition-bearing provider over
 	     the declaration-only one, so that references emitted for this
 	     entity resolve to a complete type on the reader.  Preserve
 	     partition precedence: do not displace a partition provider with
@@ -8374,11 +8377,10 @@ trees_in::install_entity (tree decl, bool has_defn)
 	  module_state *imp = import_entity_module (*slot);
 	  if ((*slot <= ~(~0u >> 1)) && !imp->is_partition ())
 	    {
-	      bool *existing_defn = entity_defn_map->get (key_uid);
-	      if (!existing_defn || !*existing_defn)
+	      if (!entity_defn_set->contains (key_uid))
 		{
 		  *slot = ident;
-		  entity_defn_map->get_or_insert (key_uid) = true;
+		  entity_defn_set->add (key_uid);
 		}
 	    }
 	}
@@ -23861,7 +23863,7 @@ init_modules (cpp_reader *reader)
     {
       pending_table = new pending_map_t (EXPERIMENT (1, 400));
       entity_map = new entity_map_t (EXPERIMENT (1, 400));
-      entity_defn_map = new entity_defn_map_t (EXPERIMENT (1, 400));
+      entity_defn_set = new entity_defn_set_t (EXPERIMENT (1, 400));
       vec_safe_reserve (entity_ary, EXPERIMENT (1, 400));
       imported_temploid_friends
 	= decl_tree_cache_map::create_ggc (EXPERIMENT (1, 400));
@@ -24135,10 +24137,10 @@ fini_modules (cpp_reader *reader, void *cookie, bool has_inits)
   vec_free (entity_ary);
   entity_ary = NULL;
 
-  /* Or the definition-status map.  Its only consumers are inside
+  /* Or the definition-status set.  Its only consumers are inside
      trees_in::install_entity, so it is dead once imports finish.  */
-  delete entity_defn_map;
-  entity_defn_map = NULL;
+  delete entity_defn_set;
+  entity_defn_set = NULL;
 
   /* Or remember any pending entities.  */
   delete pending_table;
