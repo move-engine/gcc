@@ -8355,36 +8355,54 @@ trees_in::install_entity (tree decl, bool has_defn)
 	  bool existing_defn = entity_defn_set->contains (key_uid);
 	  bool class_entity = (TREE_CODE (not_tmpl) == TYPE_DECL
 			       && CLASS_TYPE_P (TREE_TYPE (not_tmpl)));
-	  bool attached_owner = (class_entity && DECL_MODULE_ATTACH_P (not_tmpl)
-				 && get_originating_module_decl (decl) == decl);
+	  bool attached_owner = false;
+	  bool partition_upgrade = false;
+	  if (class_entity)
+	    {
+	      tree origin = get_originating_module_decl (decl);
+	      attached_owner = (DECL_MODULE_ATTACH_P (not_tmpl)
+				&& origin == decl);
+	      /* Do not change the origin of nested classes or functions when
+		 upgrading a partition provider.  Template specializations
+		 retain their TEMPLATE_DECL origin.  */
+	      partition_upgrade = (!attached_owner
+				   && (origin == decl
+			       || TREE_CODE (origin) == TEMPLATE_DECL));
+	    }
 
 	  if (!attached_owner)
 	    {
 	      if (state->is_partition ())
 		{
-		  /* An incoming partition retains precedence over a
-		     non-partition provider, but must not downgrade a
-		     definition-bearing provider.  A definition-bearing
-		     partition can also replace a declaration-only partition.  */
-		  if ((!imp->is_partition ()
-		       && (has_defn || !existing_defn))
-		      || (imp->is_partition ()
-			  && has_defn && !existing_defn))
+		  if (!imp->is_partition ())
+		    {
+		      /* Primary interfaces must retain partition ownership.
+			 Another partition must not downgrade a definition.  */
+		      if (!this_module ()->is_partition ()
+			  || has_defn || !existing_defn)
+			{
+			  *slot = ident;
+			  if (has_defn)
+			    entity_defn_set->add (key_uid);
+			  else
+			    entity_defn_set->remove (key_uid);
+			}
+		    }
+		  else if (has_defn && !existing_defn && partition_upgrade)
 		    {
 		      *slot = ident;
-		      if (has_defn)
-			entity_defn_set->add (key_uid);
-		      else
-			entity_defn_set->remove (key_uid);
+		      entity_defn_set->add (key_uid);
 		    }
 		}
 	      else if (has_defn && class_entity && !existing_defn
 		       && (this_module ()->is_partition ()
-			   || !imp->is_partition ()))
+			   || !imp->is_partition ())
+		       && (!imp->is_partition () || partition_upgrade))
 		{
 		  /* Prefer a definition-bearing provider for a class entity.
 		     A primary interface retains partition precedence; another
-		     partition also prefers the definition.  */
+		     partition also prefers the definition without changing
+		     nested-class or function origins.  */
 		  *slot = ident;
 		  entity_defn_set->add (key_uid);
 		}
