@@ -201,7 +201,17 @@ Classes used:
 #define EXPERIMENT(A,B) (IS_EXPERIMENTAL (MODULE_VERSION) ? (A) : (B))
 #ifndef MODULE_VERSION
 #include "bversion.h"
-#define MODULE_VERSION (BUILDING_GCC_MAJOR * 10000U + BUILDING_GCC_MINOR)
+/* Fork: the C++20 module stream format changed on this release branch
+   (type_common.empty_flag is now streamed for tcc_type in
+   trees_{out,in}::core_bools).  Bump the release stream revision so a
+   same-minor re-spin self-rejects stale CMIs in both directions
+   before any cluster decoding; the minor field is the only unit the
+   release gate compares, so this is the minimal guard.  Bump again on
+   any future stream-format change.  The +100 offset marks the fork's
+   format revision in the minor field
+   and is deliberately clear of plausible upstream minor releases
+   (16.3 would be 160003).  */
+#define MODULE_VERSION (BUILDING_GCC_MAJOR * 10000U + BUILDING_GCC_MINOR + 100)
 #elif !IS_EXPERIMENTAL (MODULE_VERSION)
 #error "This is not the version I was looking for."
 #endif
