@@ -10047,30 +10047,44 @@ trees_out::tree_value (tree t)
   tree type = NULL_TREE;
   if (TREE_CODE (t) == TYPE_DECL)
     {
-      type = TREE_TYPE (t);
-
-      /* We only support a limited set of features for uncontexted types;
-	 these are typically types created in the language-independent
-	 parts of the frontend (such as ubsan).  */
-      gcc_checking_assert (RECORD_OR_UNION_TYPE_P (type)
-			   && TYPE_MAIN_VARIANT (type) == type
-			   && TYPE_NAME (type) == t
-			   && TYPE_STUB_DECL (type) == t
-			   && !TYPE_VFIELD (type)
-			   && !TYPE_BINFO (type)
-			   && !CLASS_TYPE_P (type));
-
-      if (streaming_p ())
+      if (RECORD_OR_UNION_TYPE_P (TREE_TYPE (t)))
 	{
-	  start (type);
-	  tree_node_bools (type);
-	}
+	  type = TREE_TYPE (t);
 
-      type_tag = insert (type, WK_value);
-      if (streaming_p ())
-	dump (dumper::TREE)
-	  && dump ("Writing type: %d %C:%N", type_tag,
-		   TREE_CODE (type), type);
+	  /* We only support a limited set of features for uncontexted types;
+	     these are typically types created in the language-independent
+	     parts of the frontend (such as ubsan).  */
+	  gcc_checking_assert (TYPE_MAIN_VARIANT (type) == type
+			       && TYPE_NAME (type) == t
+			       && TYPE_STUB_DECL (type) == t
+			       && !TYPE_VFIELD (type)
+			       && !TYPE_BINFO (type)
+			       && !CLASS_TYPE_P (type));
+
+	  if (streaming_p ())
+	    {
+	      start (type);
+	      tree_node_bools (type);
+	    }
+
+	  type_tag = insert (type, WK_value);
+	  if (streaming_p ())
+	    dump (dumper::TREE)
+	      && dump ("Writing type: %d %C:%N", type_tag,
+		       TREE_CODE (type), type);
+	}
+      else
+	{
+	  /* Anonymous variably-modified types created by predeclare_vla are
+	     streamed as derived/variant types via tree_node_vals.  */
+	  gcc_checking_assert (DECL_ARTIFICIAL (t)
+			       && !DECL_NAME (t)
+			       && TYPE_NAME (TREE_TYPE (t)) == t
+			       && variably_modified_type_p (TREE_TYPE (t),
+							    NULL_TREE));
+	  if (streaming_p ())
+	    u (0);
+	}
     }
 
   tree_node_vals (t);
@@ -10136,14 +10150,18 @@ trees_in::tree_value ()
   tree type = NULL_TREE;
   if (TREE_CODE (t) == TYPE_DECL)
     {
-      type = start ();
-      if (!type || !tree_node_bools (type))
-	t = NULL_TREE;
+      if (unsigned type_code = u ())
+	{
+	  type = start (type_code);
+	  if (!type || !RECORD_OR_UNION_TYPE_P (type)
+	      || !tree_node_bools (type))
+	    t = NULL_TREE;
 
-      type_tag = insert (type);
-      if (t)
-	dump (dumper::TREE)
-	  && dump ("Reading type:%d %C", type_tag, TREE_CODE (type));
+	  type_tag = insert (type);
+	  if (t)
+	    dump (dumper::TREE)
+	      && dump ("Reading type:%d %C", type_tag, TREE_CODE (type));
+	}
     }
 
   if (!t)
@@ -10172,6 +10190,14 @@ bail:
 
       dump (dumper::TREE)
 	&& dump ("Read type:%d %C:%N", type_tag, TREE_CODE (type), type);
+    }
+  else if (TREE_CODE (t) == TYPE_DECL)
+    {
+      tree vla = TREE_TYPE (t);
+      if (!vla || !TYPE_P (vla))
+	goto bail;
+      if (!TYPE_NAME (vla))
+	TYPE_NAME (vla) = t;
     }
 
   if (TREE_CODE (t) == VAR_DECL)
@@ -10456,11 +10482,17 @@ trees_out::tree_node (tree t)
 	    case TYPE_DECL:
 	      /* Some parts of the compiler need internal struct types;
 		 these types may not have an appropriate context to use.
-		 Walk the whole type (including its definition) by value.  */
-	      gcc_checking_assert (DECL_ARTIFICIAL (t)
-				   && TYPE_ARTIFICIAL (TREE_TYPE (t))
-				   && RECORD_OR_UNION_TYPE_P (TREE_TYPE (t))
-				   && !CLASS_TYPE_P (TREE_TYPE (t)));
+		 Walk the whole type (including its definition) by value.
+		 predeclare_vla also creates uncontexted artificial TYPE_DECLs
+		 for anonymous variably-modified types.  */
+	      gcc_checking_assert
+		(DECL_ARTIFICIAL (t)
+		 && ((TYPE_ARTIFICIAL (TREE_TYPE (t))
+		      && RECORD_OR_UNION_TYPE_P (TREE_TYPE (t))
+		      && !CLASS_TYPE_P (TREE_TYPE (t)))
+		     || (!DECL_NAME (t)
+			 && variably_modified_type_p (TREE_TYPE (t),
+						      NULL_TREE))));
 	      break;
 	    }
 	  mark_declaration (t, has_definition (t));
@@ -13137,7 +13169,9 @@ has_definition (tree decl)
 	if (type == TYPE_MAIN_VARIANT (type)
 	    && decl == TYPE_NAME (type)
 	    && (TREE_CODE (type) == ENUMERAL_TYPE
-		? TYPE_VALUES (type) : TYPE_FIELDS (type)))
+		? TYPE_VALUES (type) != NULL_TREE
+		: (RECORD_OR_UNION_TYPE_P (type)
+		   && TYPE_FIELDS (type) != NULL_TREE)))
 	  return true;
       }
       break;
