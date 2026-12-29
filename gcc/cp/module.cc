@@ -5816,6 +5816,7 @@ trees_out::core_bools (tree t, bits_out& bits)
       WB (t->type_common.transparent_aggr_flag);
       WB (t->type_common.restrict_flag);
       WB (t->type_common.string_flag);
+      WB (t->type_common.empty_flag);
       WB (t->type_common.lang_flag_0);
       WB (t->type_common.lang_flag_1);
       WB (t->type_common.lang_flag_2);
@@ -6004,6 +6005,7 @@ trees_in::core_bools (tree t, bits_in& bits)
       RB (t->type_common.transparent_aggr_flag);
       RB (t->type_common.restrict_flag);
       RB (t->type_common.string_flag);
+      RB (t->type_common.empty_flag);
       RB (t->type_common.lang_flag_0);
       RB (t->type_common.lang_flag_1);
       RB (t->type_common.lang_flag_2);
