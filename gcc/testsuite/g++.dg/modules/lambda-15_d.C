@@ -20,6 +20,8 @@ same_pmf (F a, F b)
   return a == b;
 }
 
+extern int check_reversed ();
+
 int
 main ()
 {
@@ -35,6 +37,8 @@ main ()
   int v = x;
   if (call1_pair (v) != 22 || call2_pair (v) != 22)
     return 5;
+  if (int r = check_reversed ())
+    return 10 + r;
   return 0;
 }
 
