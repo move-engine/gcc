@@ -12517,118 +12517,114 @@ trees_in::key_mergeable (int tag, merge_kind mk, tree decl, tree inner,
 
 	  case TYPE_DECL:
 	    gcc_checking_assert (!is_imported_temploid_friend);
-	    int use_tmpl = 0;
-	    if (is_attached && !(state->is_module () || state->is_partition ())
-		/* Implicit or in-class defaulted member functions
-		   can come from anywhere.  */
-		&& !(TREE_CODE (decl) == FUNCTION_DECL
-		     && !DECL_THUNK_P (decl)
-		     && DECL_DEFAULTED_FN (decl)
-		     && !DECL_DEFAULTED_OUTSIDE_CLASS_P (decl))
-		/* As can members of template specialisations.  */
-		&& !(node_template_info (container, use_tmpl)
-		     && use_tmpl != 0))
-	      kind = "unique";
-	    else
-	      {
-		tree ctx = TREE_TYPE (container);
+	    {
+	      /* CONTAINER has already been resolved and deduplicated, so if
+		 its type is already complete (or an enum with values), any
+		 streamed member must be matched against existing members
+		 rather than treated as unique.  This covers implicit and
+		 in-class defaulted members, members of template
+		 specialisations, and members of lambda closure types or
+		 local types instantiated from templates attached to named
+		 modules.  */
+	      tree ctx = TREE_TYPE (container);
 
-		/* For some reason templated enumeral types are not marked
-		   as COMPLETE_TYPE_P, even though they have members.
-		   This may well be a bug elsewhere.  */
-		if (TREE_CODE (ctx) == ENUMERAL_TYPE)
-		  existing = find_enum_member (ctx, name);
-		else if (COMPLETE_TYPE_P (ctx))
-		  {
-		    switch (mk)
+	      /* For some reason templated enumeral types are not marked
+		 as COMPLETE_TYPE_P, even though they have members.
+		 This may well be a bug elsewhere.  */
+	      if (TREE_CODE (ctx) == ENUMERAL_TYPE)
+		existing = find_enum_member (ctx, name);
+	      else if (COMPLETE_TYPE_P (ctx))
+		{
+		  switch (mk)
+		    {
+		    default:
+		      gcc_unreachable ();
+
+		    case MK_named:
+		      existing = lookup_class_binding (ctx, name);
+		      if (existing)
+			{
+			  tree inner = decl;
+			  if (TREE_CODE (inner) == TEMPLATE_DECL
+			      && !DECL_MEMBER_TEMPLATE_P (inner))
+			    inner = DECL_TEMPLATE_RESULT (inner);
+
+			  existing = check_mergeable_decl
+			    (mk, inner, existing, key);
+
+			  if (!existing && DECL_ALIAS_TEMPLATE_P (decl))
+			    {} // FIXME: Insert into specialization
+			  // tables, we'll need the arguments for that!
+			}
+		      break;
+
+		    case MK_field:
 		      {
-		      default:
-			gcc_unreachable ();
-
-		      case MK_named:
-			existing = lookup_class_binding (ctx, name);
-			if (existing)
+			unsigned ix = key.index;
+			for (tree field = TYPE_FIELDS (ctx);
+			     field; field = DECL_CHAIN (field))
 			  {
-			    tree inner = decl;
-			    if (TREE_CODE (inner) == TEMPLATE_DECL
-				&& !DECL_MEMBER_TEMPLATE_P (inner))
-			      inner = DECL_TEMPLATE_RESULT (inner);
-
-			    existing = check_mergeable_decl
-			      (mk, inner, existing, key);
-
-			    if (!existing && DECL_ALIAS_TEMPLATE_P (decl))
-			      {} // FIXME: Insert into specialization
-			    // tables, we'll need the arguments for that!
+			    tree finner = STRIP_TEMPLATE (field);
+			    if (TREE_CODE (finner) == TREE_CODE (inner))
+			      if (!ix--)
+				{
+				  existing = field;
+				  break;
+				}
 			  }
-			break;
-
-		      case MK_field:
-			{
-			  unsigned ix = key.index;
-			  for (tree field = TYPE_FIELDS (ctx);
-			       field; field = DECL_CHAIN (field))
-			    {
-			      tree finner = STRIP_TEMPLATE (field);
-			      if (TREE_CODE (finner) == TREE_CODE (inner))
-				if (!ix--)
-				  {
-				    existing = field;
-				    break;
-				  }
-			    }
-			}
-			break;
-
-		      case MK_vtable:
-			{
-			  unsigned ix = key.index;
-			  for (tree vtable = CLASSTYPE_VTABLES (ctx);
-			       vtable; vtable = DECL_CHAIN (vtable))
-			    if (!ix--)
-			      {
-				existing = vtable;
-				break;
-			      }
-			}
-			break;
-
-		      case MK_as_base:
-			{
-			  tree as_base = CLASSTYPE_AS_BASE (ctx);
-			  if (as_base && as_base != ctx)
-			    existing = TYPE_NAME (as_base);
-			}
-			break;
-
-		      case MK_local_friend:
-			{
-			  unsigned ix = key.index;
-			  for (tree decls = CLASSTYPE_DECL_LIST (ctx);
-			       decls; decls = TREE_CHAIN (decls))
-			    if (!TREE_PURPOSE (decls) && !ix--)
-			      {
-				existing
-				  = friend_from_decl_list (TREE_VALUE (decls));
-				break;
-			      }
-			}
-			break;
 		      }
+		      break;
 
-		    if (existing && mk < MK_indirect_lwm && mk != MK_partial
-			&& TREE_CODE (decl) == TEMPLATE_DECL
-			&& !DECL_MEMBER_TEMPLATE_P (decl))
+		    case MK_vtable:
 		      {
-			tree ti;
-			if (DECL_IMPLICIT_TYPEDEF_P (existing))
-			  ti = TYPE_TEMPLATE_INFO (TREE_TYPE (existing));
-			else
-			  ti = DECL_TEMPLATE_INFO (existing);
-			existing = TI_TEMPLATE (ti);
+			unsigned ix = key.index;
+			for (tree vtable = CLASSTYPE_VTABLES (ctx);
+			     vtable; vtable = DECL_CHAIN (vtable))
+			  if (!ix--)
+			    {
+			      existing = vtable;
+			      break;
+			    }
 		      }
-		  }
-	      }
+		      break;
+
+		    case MK_as_base:
+		      {
+			tree as_base = CLASSTYPE_AS_BASE (ctx);
+			if (as_base && as_base != ctx)
+			  existing = TYPE_NAME (as_base);
+		      }
+		      break;
+
+		    case MK_local_friend:
+		      {
+			unsigned ix = key.index;
+			for (tree decls = CLASSTYPE_DECL_LIST (ctx);
+			     decls; decls = TREE_CHAIN (decls))
+			  if (!TREE_PURPOSE (decls) && !ix--)
+			    {
+			      existing
+				= friend_from_decl_list (TREE_VALUE (decls));
+			      break;
+			    }
+		      }
+		      break;
+		    }
+
+		  if (existing && mk < MK_indirect_lwm && mk != MK_partial
+		      && TREE_CODE (decl) == TEMPLATE_DECL
+		      && !DECL_MEMBER_TEMPLATE_P (decl))
+		    {
+		      tree ti;
+		      if (DECL_IMPLICIT_TYPEDEF_P (existing))
+			ti = TYPE_TEMPLATE_INFO (TREE_TYPE (existing));
+		      else
+			ti = DECL_TEMPLATE_INFO (existing);
+		      existing = TI_TEMPLATE (ti);
+		    }
+		}
+	    }
+	    break;
 	  }
     }
 
